@@ -1,6 +1,13 @@
 import gallery from './gallery-en.json';
 const strings={...gallery};
 for(const line of `折光实验室|Prism Laboratory
+非官方项目 · 版权与联系|Unofficial project · Rights and contact
+折光实验室是玩家制作的角色展示工具，与《失乐星图 Nornium》的开发及发行方 Flaring Cloister 无隶属关系，未经其赞助或背书。|Prism Lab is a fan-made character viewer. It is not affiliated with, sponsored by or endorsed by Flaring Cloister, the developer and publisher of Nornium.
+游戏名称、角色设计、模型、贴图及其他第三方素材的权利归各自权利人。公开展示或下载不代表获得商业使用或再分发许可；姿势参考图适用其来源注明的非商用限制。|Game names, character designs, models, textures and other third-party assets belong to their respective rights holders. Public display or download does not grant commercial-use or redistribution rights. The source gallery restricts its pose images to noncommercial use.
+如需更正署名或请求移除素材，请说明作品名称和页面或文件位置。请勿在公开反馈中提交身份证明或个人联系方式。|For a credit correction or removal request, identify the work and its page or file. Do not post identification documents or personal contact details in a public issue.
+联系维护者|Contact the maintainer
+正在加载场景…|Loading scene…
+场景加载失败，请再次选择重试。|Could not load this scene. Select it again to retry.
 语言|Language
 中文|Chinese
 底视 · 已隐藏地台遮挡|Underside view · Platform hidden

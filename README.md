@@ -1,6 +1,6 @@
 # Prism Lab · 折光实验室
 
-非官方角色研究。直接在 Chrome 或 Edge 打开 `index.html` 即可离线运行。默认场景为月夜天线阵，右上角 CN / EN 切换语言。
+非官方角色研究。[在线试玩](https://azuredreamblu-design.github.io/prism-lab-web/)；离线使用请下载 [offline.html](offline.html) 后用 Chrome 或 Edge 打开。默认场景为月夜天线阵，右上角 CN / EN 切换语言。
 
 - `work/webapp/`：交互源码、网页使用的角色 GLB（含贴图和动作）、姿势库及其授权说明。
 - `work/`：网页构建脚本及两套室内／城市环境图与环境光数据。
@@ -9,7 +9,17 @@
 
 ## 重新构建
 
-从仓库根目录运行 `npm ci --prefix work/webapp`，然后运行 `node work/build-exr-hd.mjs`。生成的独立网页位于 `work/cast-next.html`。
+从仓库根目录运行 `npm ci --prefix work/webapp`，然后运行 `node work/build-exr-hd.mjs`。生成的离线单文件位于 `work/cast-next.html`。发布前运行 `node work/build-exr-hd.mjs --pages` 生成联网首页和无损压缩资源，并将最新离线单文件复制为 `offline.html`。两个照片环境在选中时才下载。
+
+## 非官方声明 / Disclaimer
+
+折光实验室是玩家制作的角色展示工具，与《失乐星图 Nornium》的开发及发行方 Flaring Cloister 无隶属关系，未经其赞助或背书。 游戏名称、角色设计、模型、贴图及其他第三方素材的权利归各自权利人。公开展示或下载不代表获得商业使用或再分发许可；姿势参考图适用其来源注明的非商用限制。
+
+Prism Lab is a fan-made character viewer. It is not affiliated with, sponsored by or endorsed by Flaring Cloister, the developer and publisher of Nornium. Game names, character designs, models, textures and other third-party assets belong to their respective rights holders. Public display or download does not grant commercial-use or redistribution rights. The source gallery restricts its pose images to noncommercial use.
+
+如需更正署名或请求移除素材，请说明作品名称和页面或文件位置。请勿在公开反馈中提交身份证明或个人联系方式。 [联系维护者 / Contact the maintainer](https://github.com/azuredreamblu-design/prism-lab-web/issues/new)。
+
+For a credit correction or removal request, identify the work and its page or file. Do not post identification documents or personal contact details in a public issue.
 
 ## 素材说明
 
