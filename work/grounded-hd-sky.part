@@ -1,0 +1,32 @@
+const skyGeo=new T.BoxGeometry(2,2,2);
+const skyMat=new T.ShaderMaterial({
+ side:T.BackSide,depthTest:false,depthWrite:false,fog:false,
+ uniforms:{photo:{value:null},gain:{value:1},roomRadius:{value:8}},
+ vertexShader:`varying vec3 dir;
+ void main(){dir=position;vec4 p=projectionMatrix*vec4(mat3(viewMatrix)*position,1.);gl_Position=p.xyww;}`,
+ fragmentShader:`uniform sampler2D photo;uniform float gain,roomRadius; varying vec3 dir;
+ #include <common>
+ void main(){vec3 ray=normalize(dir),eye=cameraPosition-vec3(0.,1.55,0.);
+ // Project the lower hemisphere onto a virtual floor; fade to the original panorama for underside views.
+ if(dot(eye,eye)<roomRadius*roomRadius && cameraPosition.y>0.){
+  float b=dot(ray,eye),t=-b+sqrt(max(0.,b*b+roomRadius*roomRadius-dot(eye,eye)));
+  if(ray.y<-.0001)t=min(t,-cameraPosition.y/ray.y);
+  ray=normalize(mix(ray,normalize(eye+t*ray),smoothstep(0.,.45,cameraPosition.y)));
+ }
+ vec3 v=texture2D(photo,equirectUv(ray)).rgb;v*=v;
+ gl_FragColor=vec4(gain*v/max(vec3(.0002),1.-v),1.);
+ #include <tonemapping_fragment>
+ #include <colorspace_fragment>
+ }`
+});
+const hdSky=new T.Mesh(skyGeo,skyMat);hdSky.name='4K panorama';hdSky.frustumCulled=false;hdSky.renderOrder=-10000;hdSky.visible=false;
+let skyRequest=0;
+function selectSky(id,photo){
+ if(photo&&hdSky.visible&&skyMat.uniforms.photo.value?.name===id){scene.background=null;return}
+ const ticket=++skyRequest;hdSky.visible=false;skyMat.uniforms.photo.value?.dispose();skyMat.uniforms.photo.value=null;if(!photo)return;
+ if(!hdSky.parent)scene.add(hdSky);
+ const url='data:image/jpeg;base64,'+document.getElementById('sky4k-'+id).textContent;
+ new T.TextureLoader().load(url,tex=>{if(ticket!==skyRequest){tex.dispose();return}tex.name=id;tex.colorSpace=T.NoColorSpace;tex.wrapS=T.RepeatWrapping;
+ skyMat.uniforms.roomRadius.value=id==='studio_small_03'?8:120;skyMat.uniforms.photo.value=tex;skyMat.uniforms.gain.value=scene.backgroundIntensity;hdSky.visible=true;scene.background=null;});
+}
+

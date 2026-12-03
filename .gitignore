@@ -1,0 +1,6 @@
+node_modules/
+work/cast-next.html
+*.blend[0-9]
+.env*
+.DS_Store
+Thumbs.db
