@@ -2,12 +2,11 @@ import {initLanguage,currentText} from './language.js';
 import {moduleBench} from './module-bench.js';
 import * as T from 'three';
 import {TrackballControls} from 'three/addons/controls/TrackballControls.js';
-import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 import {buildEnvironment} from './environment.js';
 import {prepareLimbs} from './limbs.js';
-import duetPoints from './duet-points.json';
-import galleryPoints from './gallery-points.json';
+import {loadPosePoints} from './pose-data.js';
+import {hasAllLooksInBase,loadBaseModel,loadLookModel} from './cast-source.js';
 import {retarget} from './gallery-retarget.js';
 import {bindPose,applyReference} from './pose-library.js';
 import {localPoseTools} from './local-poses.js';
@@ -23,7 +22,7 @@ const state={env:'field-night',motion:'idle',material:'pearl',alpha:96,exposure:
 let scene,camera,renderer,orbit,mixer,skills={},current,model,shell,headpiece,original,limbs,env,envCache={},ready=false,lastTime=0,raf=0,seat;
 let innerMesh,bench,guardFace=()=>{},hair,pose,touch,core,lamp,inner,activeTab='motion',gesture='tap';
 const gestureNames={orbit:'仅旋转',tap:'轻触',poke:'指尖戳',pinch:'按捏'};
-const actors=[];let who=null,secondVisible=false,changing=false,uiCore=null;
+const actors=[];let who=null,secondVisible=false,changing=false,uiCore=null,poseLibrary=null,makeActorFn=null,actorBPromise=null;
 const actorKeys=['motion','material','alpha','paused','rate'],labels={deep:'泪之深井 · 枪械',holiday:'杀手假日 · 双剑',sword:'形骸 · 双剑原版'};
 function bindActor(a){who=a;({model,shell,headpiece,original,limbs,bench,guardFace,hair,pose,touch,core,inner,mixer,skills,seat,current}=a);Object.assign(state,a.values)}
 function saveActor(){if(!who)return;who.gesture=gesture;who.current=current;for(const k of actorKeys)who.values[k]=state[k]}
@@ -90,7 +89,75 @@ function frameCast(){
  for(const x of [box.min.x,box.max.x])for(const y of [box.min.y,box.max.y])for(const z of [box.min.z,box.max.z]){const q=new T.Vector3(x,y,z).sub(center);dist=Math.max(dist,q.dot(dir)+Math.max(Math.abs(q.dot(up))/tan,Math.abs(q.dot(right))/(tan*camera.aspect))*1.05)}
  orbit.target.copy(center);camera.position.copy(center).addScaledVector(dir,dist);orbit.update()
 }
-function pairApply(g){const data=duetPoints[g.key];if(!data||!showSecond(true))return false;
+async function ensureActorB(){
+ if(actors[1])return actors[1];
+ if(actorBPromise)return actorBPromise;
+ actorBPromise=(async()=>{
+  const prevWho=who,prevStatus=$('status').textContent;
+  saveActor();$('status').textContent='正在载入角色 B…';
+  const b=makeActorFn(await loadBaseModel(),1);
+  b.stage.visible=false;bindActor(b);surface('pearl',96);b.headShown=true;
+  await ensureLooksFor(b);skinView(b);
+  if(prevWho)bindActor(prevWho);
+  if(ready)$('status').textContent=prevStatus==='正在载入角色 B…'?'实验室就绪':prevStatus;
+  return b;
+ })().catch(e=>{
+  actorBPromise=null;
+  if(ready)$('status').textContent='角色 B 加载失败，请重试。';
+  console.error(e);return null;
+ });
+ return actorBPromise;
+}
+function configureCoatMaterial(o){
+ const m=o.material;
+ if(m.name!=='SwordGlass')return;
+ const coat=new T.MeshPhysicalMaterial();T.MeshStandardMaterial.prototype.copy.call(coat,m);coat.defines={STANDARD:'',PHYSICAL:''};const u={value:1};coat.userData.gameMask=u;
+ coat.onBeforeCompile=sh=>{sh.uniforms.swordGameMask=u;sh.fragmentShader='uniform float swordGameMask;\n'+sh.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+  if(swordGameMask>.5){float mask=clamp(diffuseColor.a/max(opacity,.00001),0.,1.);diffuseColor.a=opacity*mix(.58,.93,mask);}`)};
+ o.material=coat;
+}
+async function ensureLook(a,look){
+ if(!a||a.looks.has(look)||(look!=='holiday'&&look!=='sword'))return true;
+ a.pendingLooks??=new Map();
+ if(a.pendingLooks.has(look))return a.pendingLooks.get(look);
+ const p=(async()=>{
+  $('status').textContent='正在加载外观…';
+  const extra=await loadLookModel(look);
+  const boneMap=new Map();a.model.traverse(b=>{if(b.isBone&&!boneMap.has(b.name))boneMap.set(b.name,b)});
+  const meshes=[];extra.scene.traverse(o=>{if(o.isMesh)meshes.push(o)});
+  for(const o of meshes){
+   if(o.isSkinnedMesh){const bones=o.skeleton.bones.map(b=>boneMap.get(b.name)||b);o.bind(new T.Skeleton(bones,o.skeleton.boneInverses),o.bindMatrix)}
+   const m=o.material;
+   if(m.name.startsWith('Holiday')||m.name.startsWith('Sword'))o.frustumCulled=false;
+   configureCoatMaterial(o);
+   if(/^(Holiday|Sword)Body(Shoe)?$/.test(o.material.name))a.core.indicator(o.material);else if(o.material.name==='SwordInner')a.core.frame(o.material);
+   a.castMats.add(o.material);a.model.add(o);
+   for(const sm of a.limbs.addMesh(o))a.touch.addMesh(sm);
+  }
+  a.looks.add(look);
+  if(ready)$('status').textContent='实验室就绪';
+  return true;
+ })().catch(e=>{
+  console.error(e);
+  if(ready)$('status').textContent='外观加载失败，请再次选择重试。';
+  return false;
+ }).finally(()=>a.pendingLooks.delete(look));
+ a.pendingLooks.set(look,p);
+ return p;
+}
+async function ensureLooksFor(a){
+ if(!a)return true;
+ const needed=[],frame=a.frame==='auto'?(a.look==='deep'?'gun':'sword'):a.frame;
+ if(a.look!=='deep')needed.push(a.look);
+ if(frame==='sword'&&!needed.includes('sword'))needed.push('sword');
+ const missing=needed.filter(l=>!a.looks.has(l));
+ if(!missing.length)return true;
+ const ok=await Promise.all(missing.map(l=>ensureLook(a,l)));
+ return ok.every(Boolean);
+}
+async function pairApply(g){
+ const {duetPoints}=await loadPosePoints();const data=duetPoints[g.key];if(!data)return false;
+ if(!await ensureActorB()||!showSecond(true))return false;
  const snap=actors.map(a=>{if(!a.pose.active)a.pose.enter();return a.pose.saveFrame()});
  const prev=actors.map(a=>a.stage.position.clone());actors.forEach(a=>{a.stage.position.set(0,0,0);a.stage.updateMatrixWorld(true)});
  const ok=actors.map((a,i)=>{let valid=false;a.pose.loadFrame(()=>{bindPose(a.model);valid=retarget(T,a.model,data[i],g.type+' '+g.cat,g.name).ok});return valid});
@@ -104,15 +171,20 @@ function pairApply(g){const data=duetPoints[g.key];if(!data||!showSecond(true))r
  actors.forEach((a,i)=>{a.hair.reset();a.stage.position.set((i?.5:-.5)*dx,Math.max(0,i?dy:-dy),(i?.5:-.5)*dz);a.pose.setHandlesVisible(a===who&&activeTab==='posePanel');a.stage.updateMatrixWorld(true)});frameCast();displayCast();
  syncPose();update();return true
 }
-function castUI(){for(const axis of ['x','y','z'])$('cast'+axis).oninput=e=>{who.stage.position[axis]=Number(e.target.value)/100;who.stage.updateMatrixWorld(true);$('cast'+axis+'Val').textContent=e.target.value+' cm'};const slot=$('castSlot');slot.onchange=()=>{const a=actors[Number(slot.value)];if(!a||a===who)return;pickActor(a);if(!secondVisible)placeCast(false,a)};
+function castUI(){for(const axis of ['x','y','z'])$('cast'+axis).oninput=e=>{who.stage.position[axis]=Number(e.target.value)/100;who.stage.updateMatrixWorld(true);$('cast'+axis+'Val').textContent=e.target.value+' cm'};const slot=$('castSlot');
+ slot.onchange=async()=>{const want=Number(slot.value);if(want===1&&!actors[1]&&!await ensureActorB()){slot.value=String(actors.indexOf(who));return}const a=actors[want];if(!a||a===who)return;pickActor(a);if(!secondVisible)placeCast(false,a)};
  $('skinAlpha').oninput=e=>{who.skinAlpha=+e.target.value;skinView(who);layerPanel()};
  $('showShoes').onchange=e=>{who.shoes[who.look]=e.target.checked;skinView(who)};
  $('sharedFrame').onchange=e=>{who.showShared=e.target.checked;skinView(who)};
- $('addCast').onclick=()=>{if(!secondVisible){const other=actors[who===actors[0]?1:0];showSecond(true);pickActor(other)}else showSecond(false)};
- $('framePick').onchange=e=>{who.frame=e.target.value;skinView(who)};
+ $('addCast').onclick=async()=>{if(!secondVisible){const other=await ensureActorB();if(!other)return;showSecond(true);pickActor(other)}else showSecond(false)};
+ let lookTicket=0;
+ $('framePick').onchange=async e=>{const target=who,prev=target.frame,next=e.target.value,ticket=++lookTicket;target.frame=next;if(!await ensureLooksFor(target)){if(ticket===lookTicket&&target===who){target.frame=prev;$('framePick').value=prev}return}if(ticket!==lookTicket||target!==who)return;skinView(target)};
  for(const b of all('[data-finish]'))b.onclick=()=>{who.swordFinish=b.dataset.finish;surface('pearl',who.swordFinish==='game'?100:96)};
- $('castLook').onchange=e=>{who.surfaces[who.look]=[state.material,state.alpha];who.look=e.target.value;
-  const preset=who.surfaces[who.look]||['pearl',who.look==='deep'?96:100];surface(...preset);displayCast()};displayCast()}
+ $('castLook').onchange=async e=>{const target=who,prevLook=target.look,nextLook=e.target.value,ticket=++lookTicket;
+  target.surfaces[prevLook]=[state.material,state.alpha];target.look=nextLook;
+  if(!await ensureLooksFor(target)){if(ticket===lookTicket&&target===who){target.look=prevLook;$('castLook').value=prevLook}return}
+  if(ticket!==lookTicket||target!==who)return;
+  const preset=target.surfaces[nextLook]||['pearl',nextLook==='deep'?96:100];surface(...preset);displayCast()};displayCast()}
 function tickActor(a,dt){
  const {model,mixer,bench,hair,limbs,core,pose,touch,seat,values:v}=a;bench.before();hair.before();if(!v.paused&&!pose.active)mixer.update(dt*v.rate);
  model.updateMatrixWorld(true);bench.update(dt);hair.update(dt);limbs.update(dt);core.update(dt);pose.update();touch.update(dt,bench.expression);
@@ -121,7 +193,7 @@ function tickActor(a,dt){
 
 function btn(parent,name,fn,data={},cls=''){const el=document.createElement('button');el.textContent=name;el.className=cls;Object.assign(el.dataset,data);el.onclick=fn;parent.append(el);return el;}
 function update(){for(const key of ['env','motion','material'])all('[data-'+key+']').forEach(b=>b.setAttribute('aria-pressed',state[key]===b.dataset[key]));all('[data-part]').forEach(b=>{let p=limbs?.getState(b.dataset.part)??'attached';b.setAttribute('aria-pressed',p!=='attached');b.querySelector('small').textContent=p==='detached'?'独立 · 装回':p==='carried'?'随上级 · 单拆':'已连接 · 拆下';});$('envname').textContent=scenes[state.env][0];$('motionName').textContent=(pose?.active?'自由摆姿':modes[state.motion]);$('pause').textContent=state.paused?'继续播放':'暂停';layerPanel();$('exVal').textContent=state.exposure.toFixed(2)+'×';}
-function tab(id){activeTab=id;touch?.setMode(id==='touchPanel'&&gesture!=='orbit'?gesture:null);if(id==='posePanel'&&ready&&!pose.active)pose.enter();pose?.setHandlesVisible(id==='posePanel');syncPose();update();all('[data-tab]').forEach(b=>{let on=b.dataset.tab===id;b.setAttribute('aria-selected',on);$(b.dataset.tab).hidden=!on;})}
+function tab(id){activeTab=id;touch?.setMode(id==='touchPanel'&&gesture!=='orbit'?gesture:null);if(id==='posePanel'){poseLibrary?.ensureLoaded();if(ready&&!pose.active)pose.enter()}pose?.setHandlesVisible(id==='posePanel');syncPose();update();all('[data-tab]').forEach(b=>{let on=b.dataset.tab===id;b.setAttribute('aria-selected',on);$(b.dataset.tab).hidden=!on;})}
 function resetView(close=false){camera.up.set(0,1,0);orbit.target.set(0,close?1.18:.86,0);camera.position.set(close?.69:1.07,close?1.47:1.28,close?1.25:2.39);orbit.update();}
 function selectScene(id){state.env=id;if(env)scene.remove(env.group);env=envCache[id]??=buildEnvironment(T,id);env.group.traverse(o=>{if(o.isMesh||o.isPoints)o.visible=true});env.cutaway=false;scene.add(env.group);scene.background=env.background;scene.fog=env.fog;scene.environmentIntensity=id.endsWith('night')?.29:.58;lamp?.environment(env,scene.environmentIntensity);update()}
 function play(name){if(!skills[name])return;if(who&&pose?.libraryPose){who.stage.position.set(secondVisible?(who===actors[0]?-.43:.43):0,0,0);hair.reset();displayCast()}if(pose?.active){pose.exit();syncPose()}const act=skills[name],old=current;const loop=['idle','walk','run','sprint','seated'].includes(name);act.reset();act.setLoop(loop?T.LoopRepeat:T.LoopOnce,loop?Infinity:1);act.clampWhenFinished=true;act.enabled=true;act.setEffectiveWeight(1);act.setEffectiveTimeScale(1);act.play();if(old&&old!==act){old.fadeOut(.16);act.fadeIn(.16)}current=act;state.paused=false;state.motion=name;update();}
@@ -161,8 +233,9 @@ function setupLibrary(){
    if(saved.some(r=>r.name===name)){msg.textContent='这个名字已经用过，请换一个。';return}if(!pose.active)pose.enter();
    saved.push({name,frame:pose.saveFrame()});refresh();pick.value=saved.length-1;$('poseName').value='';try{localStorage.setItem(key,JSON.stringify(saved));msg.textContent='已保存：'+name}catch{msg.textContent='仅本次可用：浏览器未允许持久保存。'}};
  $('loadMine').onclick=()=>{const r=saved[+pick.value];if(r){msg.textContent=pose.loadFrame(r.frame)?'已套用：'+r.name:'姿势与本版骨架不匹配';update()}};
- localPoseTools(new Proxy({},{get:(_,k)=>pose[k]}),g=>{
+ poseLibrary=localPoseTools(new Proxy({},{get:(_,k)=>pose[k]}),async g=>{
   if(g.group==='双人参考')return pairApply(g);
+  const {galleryPoints}=await loadPosePoints();
   const preset=({full_sexy_P003:'P003',full_sexy_P033:'P033'})[g.key],points=galleryPoints[g.key];if(!preset&&!points)return false;
   if(preset){pose.loadFrame(()=>applyReference(T,model,preset));update();return true}
   if(!pose.active)pose.enter();const previous=pose.saveFrame();let ok=false;
@@ -205,10 +278,8 @@ async function start(){
  initLanguage();setupUI();const host=$('canvasHost');renderer=new T.WebGLRenderer({antialias:true,alpha:false,powerPreference:'high-performance'});renderer.setPixelRatio(Math.min(devicePixelRatio,1.75));renderer.toneMapping=T.ACESFilmicToneMapping;host.append(renderer.domElement);scene=new T.Scene();camera=new T.PerspectiveCamera(40,1,.035,110);orbit=new TrackballControls(camera,renderer.domElement);orbit.staticMoving=true;orbit.rotateSpeed=2.6;orbit.panSpeed=.95;orbit.zoomSpeed=1.25;orbit.minDistance=.23;orbit.maxDistance=5;resetView();
  const pm=new T.PMREMGenerator(renderer),room=new RoomEnvironment(),map=pm.fromScene(room,.04);scene.environment=map.texture;room.dispose();pm.dispose();selectScene('field-night');
  new ResizeObserver(()=>{let w=host.clientWidth,h=host.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();orbit.handleResize()}).observe(host);
- const loader=new GLTFLoader();const embedded=$('model-data').textContent.trim();
- const loadModel=async()=>embedded?await loader.parseAsync(Uint8Array.from(atob(embedded),x=>x.charCodeAt(0)).buffer,''):await loader.loadAsync('./character.glb');
  function makeActor(gltf,index){
- const a={look:index?'holiday':'deep',frame:'auto',swordFinish:'game',surfaces:{},shoes:{holiday:true,sword:true},headShown:true,suitAlpha:100,skinAlpha:100,showShared:true,white:new T.Color(0xffffff),values:{motion:'idle',material:'pearl',alpha:96,paused:false,rate:1}};let model,shell,headpiece,original,limbs,bench,guardFace=()=>{},hair,pose,touch,core,inner,innerMesh,mixer,skills={},current,seat;
+ const a={look:index?'holiday':'deep',looks:new Set(hasAllLooksInBase?['deep','holiday','sword']:['deep']),frame:'auto',swordFinish:'game',surfaces:{},shoes:{holiday:true,sword:true},headShown:true,suitAlpha:100,skinAlpha:100,showShared:true,white:new T.Color(0xffffff),values:{motion:'idle',material:'pearl',alpha:96,paused:false,rate:1}};let model,shell,headpiece,original,limbs,bench,guardFace=()=>{},hair,pose,touch,core,inner,innerMesh,mixer,skills={},current,seat;
  model=gltf.scene;const stage=new T.Group();stage.add(model);scene.add(stage);a.stage=stage;
  model.traverse(o=>{if(!o.isMesh)return;const m=o.material,ref=gltf.parser.associations.get(o);
   // A posed face can be far outside its cached standing-pose bounding sphere.
@@ -227,11 +298,7 @@ async function start(){
   }
   if(m.name==='Shell' && gltf.parser.json.meshes[ref?.meshes]?.name==='10102_Hair02'){headpiece=o;o.material=m.clone();o.material.name='Headpiece';o.material.transparent=false;o.material.opacity=1;o.material.depthWrite=true;return}
   if(m.name==='Shell'){shell=new T.MeshPhysicalMaterial();T.MeshStandardMaterial.prototype.copy.call(shell,m);shell.defines={STANDARD:'',PHYSICAL:''};o.material=shell;}
-  if(m.name==='SwordGlass'){
-   const coat=new T.MeshPhysicalMaterial();T.MeshStandardMaterial.prototype.copy.call(coat,m);coat.defines={STANDARD:'',PHYSICAL:''};const u={value:1};coat.userData.gameMask=u;
-   coat.onBeforeCompile=sh=>{sh.uniforms.swordGameMask=u;sh.fragmentShader='uniform float swordGameMask;\n'+sh.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
-    if(swordGameMask>.5){float mask=clamp(diffuseColor.a/max(opacity,.00001),0.,1.);diffuseColor.a=opacity*mix(.58,.93,mask);}`)};o.material=coat;
-  }
+  configureCoatMaterial(o);
   if(m.name==='Inner'){inner=m;innerMesh=o}
  });if(!shell||!headpiece)throw Error('缺少外壳或左右头饰');original={color:shell.color.clone(),metalness:shell.metalness,roughness:shell.roughness};
  // Preserve painted markings; raise the lavender base and vary the reflection with the actual view/lights.
@@ -257,9 +324,10 @@ async function start(){
  a.current=skills.idle.reset().play();actors.push(a);skinView(a);return a;
  }
  function windowCurrent(a){current=a.current}
+ makeActorFn=makeActor;
  lamp=testLights(T,scene);lamp.environment(env,scene.environmentIntensity);
- const a=makeActor(await loadModel(),0);bindActor(a);setupBench();play('idle');surface('pearl',96);
- const b=makeActor(await loadModel(),1);b.stage.visible=false;bindActor(b);surface('pearl',96);b.headShown=true;bindActor(a);castUI();ready=true;$('loading').hidden=true;$('status').textContent='实验室就绪';update();
+ const a=makeActor(await loadBaseModel(),0);bindActor(a);setupBench();play('idle');surface('pearl',96);
+ castUI();ready=true;$('loading').hidden=true;$('status').textContent='实验室就绪';update();
  function tick(now){raf=requestAnimationFrame(tick);let dt=lastTime?Math.min((now-lastTime)/1000,.08):0;lastTime=now;saveActor();for(const a of actors)if(a.stage.visible)tickActor(a,dt);if(bench.active&&$('modulePhase').textContent!==currentText(bench.phase))$('modulePhase').textContent=bench.phase;orbit.update();guardFace();const cut=camera.position.y<-.045;if(env.cutaway!==cut){env.cutaway=cut;env.group.traverse(o=>{if(o.isMesh||o.isPoints)o.visible=!cut});}$('underView').hidden=!cut;renderer.render(scene,camera)}
  raf=requestAnimationFrame(tick);
  if(location.hash==='#qa')window.__lab={actors,who:()=>who,T,state,scenes,model,scene,camera,orbit,shell,headpiece,limbs,core,bench,lamp,pose,hair,touch,mixer,skills,renderer,env:()=>env};

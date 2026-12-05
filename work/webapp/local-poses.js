@@ -1,6 +1,5 @@
 import {english} from './language.js';
-import duetPoints from './duet-points.json';
-import catalog from './gallery-catalog.json';
+import {loadPoseCatalog,loadPosePoints} from './pose-data.js';
 const $=id=>document.getElementById(id);
 export function localPoseTools(pose,apply,redraw){
  const msg=$('libraryMsg'),name=$('poseName');
@@ -17,18 +16,32 @@ export function localPoseTools(pose,apply,redraw){
  }catch{msg.textContent='未导入：请选择折光实验室为 10102 导出的 .pose.json。当前姿势未改变。'}};
  const category=$('galleryCategory'),query=$('galleryQuery'),grid=$('galleryGrid'),status=$('galleryStatus');
  const order=['站姿','坐姿','跪姿','蹲姿','卧姿','上半身','双人参考','其他'];
- const sorted=[...catalog].sort((a,b)=>order.indexOf(a.group)-order.indexOf(b.group)||a.key.localeCompare(b.key));
- category.add(new Option('全部分类 · '+catalog.length,''));
- for(const group of order){const n=catalog.filter(g=>g.group===group).length;if(n)category.add(new Option(group+' · '+n,group))}
- let selected='';
+ let sorted=[],duetPoints={},selected='',loaded=false,loading=null,applying=false;
  function show(){const q=query.value.trim().toLowerCase();const items=sorted.filter(g=>(!category.value||category.value===g.group)&&(!q||(g.key+' '+g.name+' '+g.group+' '+g.type+' '+g.cat+' '+english(g.name)+' '+english(g.group)).toLowerCase().includes(q)));
   const fragment=document.createDocumentFragment();
   for(const g of items){const b=document.createElement('button'),im=document.createElement('img'),title=document.createElement('span'),meta=document.createElement('small');b.type='button';b.dataset.poseKey=g.key;b.setAttribute('aria-pressed',String(g.key===selected));
    im.loading='lazy';im.decoding='async';im.alt='';im.width=90;im.height=120;im.src=g.img;title.textContent=g.name;meta.textContent=g.group+' · '+g.key.split('_').at(-1);b.title=g.type+' / '+g.cat+' / '+g.key;b.append(im,title,meta);
    if(g.group==='双人参考'&&!duetPoints[g.key]){b.title+=' · 未能可靠分离两人';meta.textContent+=' · 仅参考';}
-   b.onclick=()=>{if(g.group==='双人参考'&&!duetPoints[g.key]){status.textContent='此图人物遮挡，暂不能可靠分离。请选择其他双人姿势。';return}if(!apply(g)){status.textContent='这项姿势未能套用。';return}selected=g.key;grid.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed','false');b.setAttribute('aria-pressed','true');status.textContent='已套用：'+g.name+(g.group==='双人参考'?'（A、B 两人）':'')};
+   b.onclick=async ()=>{if(applying)return;if(g.group==='双人参考'&&!duetPoints[g.key]){status.textContent='此图人物遮挡，暂不能可靠分离。请选择其他双人姿势。';return}applying=true;try{if(!await apply(g)){status.textContent='这项姿势未能套用。';return}selected=g.key;grid.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed','false');b.setAttribute('aria-pressed','true');status.textContent='已套用：'+g.name+(g.group==='双人参考'?'（A、B 两人）':'')}finally{applying=false}};
    fragment.append(b)}
   grid.replaceChildren(fragment);grid.scrollTop=0;$('galleryCount').textContent=items.length?'共 '+items.length+' 个姿势':'没有匹配的姿势，试试切换分类或搜索编号。';
  }
- category.onchange=show;query.oninput=show;show();
+ async function ensureLoaded(){
+  if(loaded)return true;
+  if(!loading){
+   status.textContent='正在加载姿势库…';
+   loading=(async()=>{
+    const [catalog,pts]=await Promise.all([loadPoseCatalog(),loadPosePoints()]);
+    duetPoints=pts.duetPoints||{};
+    sorted=[...catalog].sort((a,b)=>order.indexOf(a.group)-order.indexOf(b.group)||a.key.localeCompare(b.key));
+    category.replaceChildren(new Option('全部分类 · '+catalog.length,''));
+    for(const group of order){const n=catalog.filter(g=>g.group===group).length;if(n)category.add(new Option(group+' · '+n,group))}
+    category.onchange=show;query.oninput=show;show();
+    loaded=true;if(status.textContent==='正在加载姿势库…')status.textContent='';
+    return true;
+   })().catch(e=>{loading=null;status.textContent='姿势库加载失败，请重试。';console.error(e);return false});
+  }
+  return loading;
+ }
+ return {ensureLoaded};
 }

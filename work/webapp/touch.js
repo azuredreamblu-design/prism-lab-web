@@ -15,8 +15,8 @@ export function createTouch(T,{model,scene,camera,canvas,orbit,core,onHit}) {
     group.add(shaft,tip);root.add(group);decormats.push(sheath,bulb);return group
   });
   const matOf=o=>Array.isArray(o.material)?o.material[0]:o.material;
-  model.traverse(o=>{
-    if(!o.isSkinnedMesh)return;
+  function registerMesh(o){
+    if(!o?.isSkinnedMesh)return;
     const g=o.geometry,p=g.getAttribute('position'),n=g.getAttribute('normal');
     if(!p||!n||!g.index)return;
     let rec=byPos.get(p);
@@ -38,7 +38,8 @@ export function createTouch(T,{model,scene,camera,canvas,orbit,core,onHit}) {
         if(lid+brow+mouth+cheek>.035)rec.expr.push({i,x,y,ax,lid,brow,mouth,cheek,eye});
       }
     }
-  });
+  }
+  model.traverse(registerMesh);
   let mode=null,active=null,response=null,pointer=null,savedOrbit=true,disposed=false,lastHit=null;
   const visible=o=>{for(let p=o;p;p=p.parent)if(!p.visible)return false;return true};
   const shown=o=>{const m=matOf(o);return visible(o)&&m&&m.visible&&(!m.transparent||m.opacity>.025)};
@@ -181,6 +182,6 @@ export function createTouch(T,{model,scene,camera,canvas,orbit,core,onHit}) {
   const listeners=[['pointerdown',down],['pointermove',move],['pointerup',upEvent],['pointercancel',upEvent],['lostpointercapture',upEvent]];
   for(const [n,f] of listeners)canvas.addEventListener(n,f,true);
   function reset(){releasePointer();active=null;response=null;root.visible=false;restore();flush();lastHit=null}
-  return {setMode(v){if(v!==null&&!config[v])return;reset();mode=v},update,reset,get mode(){return mode},get lastHit(){return lastHit},dispose(){reset();disposed=true;for(const [n,f] of listeners)canvas.removeEventListener(n,f,true);root.removeFromParent();root.traverse(o=>o.geometry?.dispose());for(const m of decormats)m.dispose()}}
+  return {setMode(v){if(v!==null&&!config[v])return;reset();mode=v},addMesh:registerMesh,update,reset,get mode(){return mode},get lastHit(){return lastHit},dispose(){reset();disposed=true;for(const [n,f] of listeners)canvas.removeEventListener(n,f,true);root.removeFromParent();root.traverse(o=>o.geometry?.dispose());for(const m of decormats)m.dispose()}}
 }
 

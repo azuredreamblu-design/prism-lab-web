@@ -28,20 +28,25 @@ export function prepareLimbs(T, model) {
   const originals=[];model.traverse(o=>{if(o.isSkinnedMesh)originals.push(o);});
   let partitionedTriangles=0,retainedTriangles=0;
   const N=R.length, torso=N;
-  for(const mesh of originals){
-    const g=mesh.geometry,si=g.attributes.skinIndex,sw=g.attributes.skinWeight;if(!si||!sw)continue;
+  function partitionMesh(mesh){
+    const created=[];
+    if(!mesh?.isSkinnedMesh)return created;
+    const g=mesh.geometry,si=g.attributes.skinIndex,sw=g.attributes.skinWeight;if(!si||!sw)return [mesh];
     const bones=mesh.skeleton.bones,joints=R.map(r=>bones.find(b=>b.name.toLowerCase().replace(/^.*[:|]/,'')===r.name));
-    if(!joints.some(Boolean))continue;
+    if(!joints.some(Boolean))return [mesh];
     const n=g.index.count,bins=Array.from({length:N+1},()=>[]),seams=g.userData.seamCounts;
     if(seams?.length!==N+1||seams.reduce((a,b)=>a+b,0)*3!==n)throw Error('拆装网格缺少接缝数据：'+mesh.name);
     let t=0;for(let i=0;i<seams.length;i++)for(let j=0;j<seams[i];j++,t+=3)bins[i].push(t);
-    if(bins[torso].length===n/3)continue;partitionedTriangles+=n/3;retainedTriangles+=bins[torso].length;
+    if(bins[torso].length===n/3)return [mesh];partitionedTriangles+=n/3;retainedTriangles+=bins[torso].length;
     for(const r of R){if(!bins[r.idx].length)continue;
       const sub=mesh.clone(false);sub.geometry=makeBin(g,bins[r.idx]);sub.name=mesh.name+' / '+r.key;sub.userData.norniumPart=r.key;
       mesh.parent.add(sub);sub.frustumCulled=false;r.skins.push(sub);r.joint=joints[r.idx];counts[r.key]+=bins[r.idx].length;
+      created.push({r,sub});
     }
     mesh.geometry=makeBin(g,bins[torso]);mesh.frustumCulled=false;
+    return {all:[mesh,...created.map(c=>c.sub)],created};
   }
+  for(const mesh of originals)partitionMesh(mesh);
   const unit=new T.Vector3(1,1,1),invModel=new T.Matrix4();
   // freeze a posed indexed mesh in the coordinate system of its assembly.
   function snapshot(mesh,frameInverse) {
@@ -67,6 +72,10 @@ export function prepareLimbs(T, model) {
   }
   const vec=new T.Vector3(),rot=new T.Quaternion(),discard=new T.Vector3();
   function locate(node,matrix){matrix.decompose(node.position,node.quaternion,discard);node.updateWorldMatrix(true,false);}
+  function snapshotInto(holder,src,worldInverse,key){
+    const geom=src.isSkinnedMesh?snapshot(src,worldInverse):src.geometry.clone().applyMatrix4(new T.Matrix4().multiplyMatrices(worldInverse,src.matrixWorld));
+    const m=new T.Mesh(geom,src.material);m.name='Detached '+key;m.userData.detachedPart=key;m.castShadow=src.castShadow;m.receiveShadow=src.receiveShadow;holder.add(m);
+  }
   function capture(r){
     const parentHost=host(r.parent),anchor=origin(r,parentHost),localInv=anchor.clone().invert();
     const node=new T.Group();node.name='Dock '+r.key;node.userData.detachedPart=r.key;model.add(node);locate(node,anchor);
@@ -77,9 +86,7 @@ export function prepareLimbs(T, model) {
       packet.frames.set(sub.key,localInv.clone().multiply(origin(sub,parentHost)));
       // When a child is removed from an already docked arm, take its actual parked shape and pose.
       const sources=parentHost?parentHost.packet.members.get(sub.key).children:sub.skins;
-      for(const src of sources){const geom=src.isSkinnedMesh?snapshot(src,worldInverse):src.geometry.clone().applyMatrix4(new T.Matrix4().multiplyMatrices(worldInverse,src.matrixWorld));
-        const m=new T.Mesh(geom,src.material);m.name='Detached '+sub.key;m.userData.detachedPart=sub.key;m.castShadow=src.castShadow;m.receiveShadow=src.receiveShadow;holder.add(m);
-      }
+      for(const src of sources)snapshotInto(holder,src,worldInverse,sub.key);
     }
     r.packet=packet;r.t=0;
   }
@@ -110,7 +117,27 @@ export function prepareLimbs(T, model) {
     }
     if(changed)showOwners();
   }
+  function addMesh(mesh){
+    const res=partitionMesh(mesh);
+    if(Array.isArray(res))return res;
+    if(res.created.length && R.some(r=>r.packet)){
+      refresh();
+      const invCache=new Map();
+      for(const {r,sub} of res.created){
+        const owner=host(r);if(!owner)continue;
+        let worldInverse=invCache.get(owner);
+        if(!worldInverse){
+          worldInverse=new T.Matrix4().multiplyMatrices(model.matrixWorld,origin(owner,host(owner.parent))).invert();
+          invCache.set(owner,worldInverse);
+        }
+        const holder=owner.packet.members.get(r.key);
+        if(holder)snapshotInto(holder,sub,worldInverse,r.key);
+      }
+    }
+    showOwners();
+    return res.all;
+  }
   function getState(key){const r=byKey.get(key);if(!r)return null;if(r.want)return 'detached';for(let a=r.parent;a;a=a.parent)if(a.want)return 'carried';return 'attached';}
-  return {setDetached,update,counts,getState,isDetached:key=>Boolean(byKey.get(key)?.want),
+  return {setDetached,addMesh,update,counts,getState,isDetached:key=>Boolean(byKey.get(key)?.want),
     reset(){for(const r of R){r.want=false;discardPacket(r);}showOwners();},audit:{partitionedTriangles,retainedTriangles}};
 }
